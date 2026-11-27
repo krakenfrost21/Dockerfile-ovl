@@ -61,7 +61,7 @@ ovlcmd(
     nom_cmd: "bataille",
     classe: CLASSE,
     react: "🌪️",
-    desc: "Bataille générale : thème secret commun, propositions en privé, classement",
+    desc: "Bataille générale : thème secret commun, propositions dans le groupe, classement",
   },
   async (jid, ovl, ctx) => {
     const { arg, prefixe, nom_Groupe, auteur_Message } = ctx;
@@ -178,20 +178,17 @@ ovlcmd(
   }
 );
 
-// Écoute des messages : réponses des joueurs (groupe) et propositions privées (bataille).
+// Écoute des messages du groupe : réponses des joueurs (tournoi) et propositions (bataille).
 // Enregistré une seule fois : le chargeur du bot ré-exécute les fichiers de cmd/ à chaque reconnexion.
 if (!global.__OVL_COUPE_ECOUTE) {
   global.__OVL_COUPE_ECOUTE = true;
   ovlcmd(
     { nom_cmd: "tournoi_ecoute", classe: CLASSE, isfunc: true },
     async (jid, ovl, ctx) => {
+      if (!ctx.verif_Groupe) return;
       const ms = ctx.ms || {};
       const key = ms.key || {};
-      if (ctx.verif_Groupe) {
-        await coupe.onGroupe(ovl, { groupe: jid, auteur: ctx.auteur_Message, texte: ctx.texte, idMsg: key.id, deMoi: !!key.fromMe });
-      } else {
-        await coupe.onPrive(ovl, { auteur: ctx.auteur_Message, chat: jid, texte: ctx.texte, idMsg: key.id, deMoi: !!key.fromMe, prefixe: ctx.prefixe });
-      }
+      await coupe.onGroupe(ovl, { groupe: jid, auteur: ctx.auteur_Message, texte: ctx.texte, idMsg: key.id, deMoi: !!key.fromMe, cle: key });
     }
   );
 }

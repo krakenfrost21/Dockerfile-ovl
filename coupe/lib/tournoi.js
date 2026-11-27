@@ -233,12 +233,20 @@ async function jouerQuestion(ev, eligibles, entete, opts = {}) {
   return ev.annule ? null : q;
 }
 
-// Réponse d'un joueur dans le groupe
-function onGroupe(ovl, { groupe, auteur, texte, idMsg, deMoi }) {
+// Message d'un joueur dans le groupe (réponse au tournoi ou proposition à la bataille)
+function dejaVu(id) {
+  if (!id) return false;
+  if (vus.has(id)) return true;
+  vus.add(id); if (vus.size > 3000) vus.delete(vus.values().next().value);
+  return false;
+}
+async function onGroupe(ovl, { groupe, auteur, texte, idMsg, deMoi, cle }) {
   if (!texte || deMoi) return;
   const ev = events.get(groupe);
-  if (!ev || ev.etat !== 'en_cours' || !ev.q || ev.type !== 'tournoi') return;
-  if (idMsg) { if (vus.has(idMsg)) return; vus.add(idMsg); if (vus.size > 3000) vus.delete(vus.values().next().value); }
+  if (!ev || ev.etat !== 'en_cours') return;
+  if (ev.type === 'bataille') return onBataille(ovl, ev, { auteur, texte, idMsg, cle });
+  if (!ev.q) return;
+  if (dejaVu(idMsg)) return;
   const q = ev.q;
   if (!q.ouvert || q.clos || !q.elig.has(auteur)) return;
   const j = ev.joueurs.get(auteur);
@@ -493,7 +501,7 @@ async function finaliser(ev, cl, titre) {
   if (ev.annule) return;
   const champ = cl[0];
   const entete = ev.type === 'bataille'
-    ? `🏁 *FIN DE LA BATAILLE GÉNÉRALE*\n🎭 Le thème secret était : *${ev.bt.theme.nom}*\n\n👑 *MAÎTRE DE LA BATAILLE : ${tag(champ.jid)}* 🏆`
+    ? `🏁 *FIN DE LA BATAILLE GÉNÉRALE*\n🎭 Le thème était : *${ev.bt.theme.nom}*\n\n👑 *MAÎTRE DE LA BATAILLE : ${tag(champ.jid)}* 🏆`
     : `🏁 *FIN DU TOURNOI* — ${titre}\n\n👑 *GRAND CHAMPION : ${tag(champ.jid)}* 🏆`;
   await envoyer(ev, `${entete}\n\n📊 *Classement final*\n${texteClassement(ev, cl)}\n\n🎁 Les récompenses sont attribuées automatiquement.`, cl.map((c) => c.jid));
   const monte = await recompenser(ev, cl);
@@ -555,32 +563,44 @@ function cleItem(s) {
   t = t.replace(/^(le |la |les |l'|l’|un |une |des |du |de la |de l'|d')\s*/, '');
   return t.replace(/[^a-z0-9]/g, '').replace(/(s|x)$/, '');
 }
-const texteTheme = (ev) => `🎭 *BATAILLE GÉNÉRALE — THÈME SECRET*\n\nVotre thème : *${ev.bt.theme.nom}*\n\nProposez-moi ICI, en privé, le plus d'éléments possible de ce thème (un par ligne, ou séparés par des virgules).\n⏱️ Vous avez ${ev.duree}s à partir du signal *GO* dans le groupe.\n🤫 Personne ne voit vos propositions.`;
+
+// Proposition d'un joueur dans le groupe : seul le PREMIER à trouver un élément marque le point
+// (copier la réponse d'un autre ne rapporte rien). Réaction ✅ = découverte, ♻️ = déjà trouvé.
+async function onBataille(ovl, ev, { auteur, texte, idMsg, cle }) {
+  const bt = ev.bt;
+  if (!bt || !bt.ouvert) return;
+  const j = ev.joueurs.get(auteur);
+  if (!j || j.exclu || j.essais >= 400) return;
+  if (dejaVu(idMsg)) return;
+  const props = String(texte).split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean).slice(0, 15);
+  let nouveau = false, vu = false;
+  for (const p of props) {
+    j.essais++;
+    const idx = bt.cles.get(cleItem(p));
+    if (idx === undefined) continue;
+    if (bt.trouvePar.has(idx)) { vu = true; continue; }
+    bt.trouvePar.set(idx, auteur);                    // marqué de façon synchrone : premier arrivé, premier servi
+    j.trouves.add(idx); j.dernier = Date.now() - bt.debut; nouveau = true;
+  }
+  const emoji = nouveau ? '✅' : vu ? '♻️' : null;
+  if (emoji && cle) { try { await ovl.sendMessage(ev.groupe, { react: { text: emoji, key: cle } }); } catch { /* réaction non essentielle */ } }
+}
 
 async function deroulerBataille(ev) {
   const ids = actifs(ev).map((j) => j.jid);
   const th = themes[Math.floor(Math.random() * themes.length)];
   const cles = new Map(); th.items.forEach((it, i) => it.split('|').forEach((a) => cles.set(cleItem(a), i)));
   ids.forEach((id) => { const j = ev.joueurs.get(id); j.trouves = new Set(); j.dernier = 0; j.essais = 0; });
-  ev.bt = { theme: th, cles, ouvert: false, debut: 0, dmOk: new Set(), parNum: new Map(ids.map((id) => [num(id), id])) };
-  const lien = ev.ovl.user && ev.ovl.user.id ? `https://wa.me/${num(ev.ovl.user.id)}` : '';
-  ev.phase = 'Envoi du thème secret';
-  await envoyer(ev, `🌪️ *LA BATAILLE GÉNÉRALE COMMENCE !*\n👥 ${ids.length} joueurs\n\n🎭 Le *thème secret* est envoyé *en privé* à chaque participant, le même pour tous.\n🤫 Vos propositions se font *en privé* au bot${lien ? ` : ${lien}` : ''} — personne ne voit celles des autres.\n🚦 Le chrono (${ev.duree}s) démarre au signal *GO* ici même.`, ids);
-  const rates = [];
-  for (const id of ids) {
-    if (ev.annule) return;
-    try { await ev.ovl.sendMessage(id, { text: texteTheme(ev) }); ev.bt.dmOk.add(id); } catch { rates.push(id); }
-    await attendre(ev, 600);
-  }
-  if (rates.length) await envoyer(ev, `⚠️ Thème non reçu en privé : ${rates.map(tag).join(' ')}\nÉcrivez un message au bot en privé${lien ? ` (${lien})` : ''} pour le recevoir.`, rates);
-  await envoyer(ev, '⏳ Tout le monde a reçu son thème. Préparez-vous… *GO* dans 5 secondes !');
-  await attendre(ev, 5000);
+  ev.bt = { theme: th, cles, ouvert: false, debut: 0, trouvePar: new Map() };
+  ev.phase = 'Préparation';
+  await envoyer(ev, `🌪️ *LA BATAILLE GÉNÉRALE COMMENCE !*\n👥 ${ids.length} joueurs\n\n🎭 Un *thème secret* va être révélé à tous en même temps.\n✍️ Proposez vos éléments *directement dans le groupe* (un ou plusieurs par message, séparés par des virgules).\n💡 Chaque élément ne rapporte qu'au *premier* qui le trouve : copier ne sert à rien !\n✅ = découverte validée · ♻️ = déjà trouvé\n⏱️ Durée : ${ev.duree}s\n\n⏳ Révélation du thème dans 8 secondes…`, ids);
+  await attendre(ev, 8000);
   if (ev.annule) return;
   ev.bt.ouvert = true; ev.bt.debut = Date.now(); ev.phase = 'Bataille en cours';
-  await envoyer(ev, `🚦 *GO !* ⏱️ ${ev.duree}s — envoyez vos propositions *en privé* au bot !`);
+  await envoyer(ev, `🚦 *GO !*\n\n🎭 Thème : *${th.nom}*\n⏱️ ${ev.duree}s — proposez vos éléments ici !`);
   if (ev.duree >= 90) {
     await attendre(ev, (ev.duree - 30) * 1000); if (ev.annule) return;
-    await envoyer(ev, '⏳ *30 secondes restantes !*');
+    await envoyer(ev, `⏳ *30 secondes restantes !*\n🔎 ${ev.bt.trouvePar.size} élément(s) déjà découvert(s).`);
     await attendre(ev, 30 * 1000);
   } else await attendre(ev, ev.duree * 1000);
   if (ev.annule) return;
@@ -588,37 +608,9 @@ async function deroulerBataille(ev) {
   const fin = actifs(ev).map((j) => j.jid);
   fin.forEach((id) => { const j = ev.joueurs.get(id); j.pts = j.trouves.size * 10; j.bonnes = j.trouves.size; });
   const ordre = [...fin].sort((a, b) => { const x = ev.joueurs.get(a), y = ev.joueurs.get(b); return (y.trouves.size - x.trouves.size) || (x.dernier - y.dernier); });
-  const trouvesTous = new Set(); fin.forEach((id) => ev.joueurs.get(id).trouves.forEach((i) => trouvesTous.add(i)));
-  await envoyer(ev, `⏹️ *TEMPS ÉCOULÉ !*\n🔎 ${trouvesTous.size} éléments du thème découverts par l'ensemble des joueurs.`);
+  await envoyer(ev, `⏹️ *TEMPS ÉCOULÉ !*\n🔎 ${ev.bt.trouvePar.size} éléments du thème découverts par l'ensemble des joueurs.`);
   await attendre(ev, 1500);
   await finaliser(ev, sequentiel(ordre), 'Bataille générale');
-}
-
-// Proposition d'un joueur en message privé
-async function onPrive(ovl, { auteur, chat, texte, idMsg, deMoi, prefixe }) {
-  if (!texte || deMoi) return false;
-  const n = num(auteur);
-  const ev = [...events.values()].find((e) => e.type === 'bataille' && e.etat === 'en_cours' && e.bt && e.bt.parNum.has(n));
-  if (!ev) return false;
-  if (prefixe && String(texte).trim().startsWith(prefixe)) return false;       // commandes normales du bot
-  if (idMsg) { if (vus.has(idMsg)) return true; vus.add(idMsg); if (vus.size > 3000) vus.delete(vus.values().next().value); }
-  const jid = ev.bt.parNum.get(n), j = ev.joueurs.get(jid);
-  if (!j || j.exclu) return true;
-  const rep = (t) => ovl.sendMessage(chat, { text: t }).catch(() => {});
-  if (!ev.bt.dmOk.has(jid)) { ev.bt.dmOk.add(jid); await rep(texteTheme(ev)); return true; }
-  if (!ev.bt.ouvert) { await rep('⏳ Le chrono n\'a pas encore démarré : attendez le signal *GO* dans le groupe.'); return true; }
-  if (j.essais >= 400) return true;
-  const props = String(texte).split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 15);
-  const lignes = [];
-  for (const p of props) {
-    j.essais++;
-    const idx = ev.bt.cles.get(cleItem(p));
-    if (idx === undefined) lignes.push(`❌ ${p}`);
-    else if (j.trouves.has(idx)) lignes.push(`♻️ ${p} (déjà trouvé)`);
-    else { j.trouves.add(idx); j.dernier = Date.now() - ev.bt.debut; lignes.push(`✅ ${p}`); }
-  }
-  if (lignes.length) await rep(`${lignes.join('\n')}\n\n🔎 Découvertes : *${j.trouves.size}*`);
-  return true;
 }
 
 // ───────────── lancement ─────────────
@@ -637,5 +629,5 @@ function lancer(ev) {
 module.exports = {
   CONFIG, FORMATS, trouverFormat, getEvent: (g) => events.get(g),
   creer, rejoindre, texteParticipants, texteInfo, configurer, inscriptions, exclure, mettreEnPause, reprendre, annuler, lancer,
-  onGroupe, onPrive, texteProfil, texteTop, _events: events,
+  onGroupe, texteProfil, texteTop, _events: events,
 };
