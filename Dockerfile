@@ -5,10 +5,7 @@ RUN apt-get update && apt-get install -y \
     git \
     && rm -rf /var/lib/apt/lists/*
 
-RUN git clone https://github.com/Ainz-devs/OVL-MD-V2.git /ovl_bot
-
-# Jeu COUPE OVL (tournois multijoueurs + bataille générale) : ajouté par-dessus le bot
-COPY coupe/ /ovl_bot/
+RUN git clone https://github.com/krakenfrost21/OVL-MD-V2.git /ovl_bot
 
 WORKDIR /ovl_bot
 
